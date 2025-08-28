@@ -103,12 +103,35 @@ def process_data() -> str:
     df_out.to_excel(OUTPUT_FILE, index=False)
     return f"The full file was generated in {str(OUTPUT_FILE)}"
 
+def file_exists() -> bool:
+    """Verifica se o arquivo de saída existe no sistema."""
+    return OUTPUT_FILE.exists()
+
+def query_matricula(matricula: int) -> str:
+    """Lê a planilha gerada e retorna a linha filtrada pela matrícula como texto.
+    Antes de ler, verifica se o arquivo existe e gera erro caso não exista."""
+    try:
+        matricula = int(matricula)
+    except ValueError:
+        return f"O valor precisa ser um inteiro. Esta sendo passado como string."
+    if not OUTPUT_FILE.exists():
+        raise FileNotFoundError(f"Arquivo não encontrado: {OUTPUT_FILE}")
+    df = pd.read_excel(OUTPUT_FILE)
+    row = df[df.get("MATRICULA") == matricula]
+    if row.empty:
+        return f"Matrícula {matricula} não encontrada na planilha."
+    rec = row.iloc[0].to_dict()
+    return "\n".join(f"{k}: {v}" for k, v in rec.items())
+
 
 # Aplicação FastAPI
 app = FastAPI()
 
 class NoArgsSchema(BaseModel):
     pass  # empty schema, no arguments
+
+class QueryMatriculaSchema(BaseModel):
+    matricula: int
 
 
 @app.get("/health")
@@ -124,6 +147,18 @@ def run_agent(request: AgentRequest):
         description="Processa os dados e calcula os benefícios de VR/VA. Não recebe nenhum parâmetro.",
         args_schema=NoArgsSchema,
     )
+    tool_exists = StructuredTool.from_function(
+        func=file_exists,
+        name="file_exists",
+        description="Verifica se o arquivo de saída existe no sistema. Não recebe nenhum parâmetro.",
+        args_schema=NoArgsSchema,
+    )
+    tool_query = StructuredTool.from_function(
+        func=query_matricula,
+        name="query_matricula",
+        description="Lê a planilha gerada e filtra a matrícula fornecida, retornando a linha como texto.",
+        args_schema=QueryMatriculaSchema,
+    )
 
     # LLM
     chat = ChatOpenAI(model="gpt-4o-mini", temperature=0)
@@ -134,14 +169,14 @@ def run_agent(request: AgentRequest):
     # Create ReAct agent with required prompt
     agent = create_react_agent(
         llm=chat,
-        tools=[tool],
+        tools=[tool, tool_exists, tool_query],
         prompt=prompt,
     )
 
     # Wrap with AgentExecutor
     agent_executor = AgentExecutor(
         agent=agent,
-        tools=[tool],
+        tools=[tool, tool_exists, tool_query],
         verbose=True,
         handle_parsing_errors=True,  # softens minor format glitches
     )
